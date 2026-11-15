@@ -1,4 +1,9 @@
-"""Dataset-agnostic loader: JSON -> Network (numpy arrays, integer node indices).
+"""Dataset-agnostic loader -> Network (numpy arrays, integer node indices).
+
+Two formats are supported, chosen by file extension:
+  *.txt   SNDlib native format (what you download from sndlib.put.poznan.pl).  PREFERRED: it carries the
+          real per-link module capacity/cost and pre-installed capacity.
+  *.json  networkx node-link / flat JSON (see below); capacity and costs come from config.json.
 
 Expected (flexible) JSON layout:
 {
@@ -48,7 +53,8 @@ class Network:
     ev: np.ndarray            # (M,) edge head index
     delay_ms: np.ndarray      # (M,)
     cap_base: np.ndarray      # (M,)
-    mod_cost: np.ndarray      # (M,)
+    mod_cost: np.ndarray      # (M,) cost of one capacity module on each link
+    mod_cap: np.ndarray       # (M,) capacity of one module on each link
     src_nodes: np.ndarray     # (S,) distinct demand origins
     volume: np.ndarray        # (S,) total demand per origin (aggregated)
 
@@ -89,7 +95,7 @@ def _records(sec):
     return list(sec)
 
 
-def load_network(path, cfg):
+def _load_json(path, cfg):
     with open(path) as f:
         raw = json.load(f)
     raw = raw.get("network", raw) if isinstance(raw, dict) else raw
@@ -169,5 +175,68 @@ def load_network(path, cfg):
         node_ids=ids, lat=lat, lon=lon, server_cost=scost,
         eu=np.array(eu), ev=np.array(ev), delay_ms=np.array(delay),
         cap_base=np.array(cap), mod_cost=np.array(mcost),
+        mod_cap=np.full(len(eu), float(cfg.module_capacity)),
         src_nodes=src_nodes, volume=vol[src_nodes],
     )
+
+
+# ----------------------------------------------------------------------------------------------
+# SNDlib native format (*.txt)
+# ----------------------------------------------------------------------------------------------
+import re
+
+
+def _native_section(text, name):
+    m = re.search(rf"^{name}\s*\((.*?)^\)", text, re.S | re.M)
+    if not m:
+        raise ValueError(f"SNDlib file has no {name} section")
+    return [ln for ln in m.group(1).splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+
+
+def _load_native(path, cfg):
+    """Parse SNDlib native files.  Links are used as directed arcs exactly as listed
+    (janos-us lists both directions, giving the 84 arcs of the report).  Only the first
+    installable module of a link is used; a link without modules falls back to config values."""
+    with open(path) as f:
+        text = f.read()
+    name = (re.search(r"^#\s*network\s+(\S+)", text, re.M) or [None, path])[1]
+
+    ids, lon, lat = [], [], []
+    for ln in _native_section(text, "NODES"):
+        m = re.match(r"\s*(\S+)\s*\(\s*(\S+)\s+(\S+)\s*\)", ln)
+        ids.append(m.group(1)); lon.append(float(m.group(2))); lat.append(float(m.group(3)))
+    idx = {n: i for i, n in enumerate(ids)}
+    lat, lon = np.array(lat), np.array(lon)
+
+    eu, ev, delay, cap, mcost, mcap, seen = [], [], [], [], [], [], set()
+    for ln in _native_section(text, "LINKS"):
+        m = re.match(r"\s*(\S+)\s*\(\s*(\S+)\s+(\S+)\s*\)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*\((.*?)\)", ln)
+        _, a, b, pre_cap = m.group(1), m.group(2), m.group(3), float(m.group(4))
+        mods = [float(x) for x in m.group(8).split()]
+        u, v = idx[a], idx[b]
+        if (u, v) in seen or u == v:
+            continue
+        seen.add((u, v))
+        km = float(haversine_km(lat[u], lon[u], lat[v], lon[v]))
+        eu.append(u); ev.append(v)
+        delay.append(km * cfg.delay_us_per_km / 1000.0)
+        cap.append(pre_cap)
+        mcap.append(mods[0] if len(mods) >= 2 else cfg.module_capacity)
+        mcost.append(mods[1] if len(mods) >= 2 else cfg.module_cost)
+
+    vol = np.zeros(len(ids))
+    for ln in _native_section(text, "DEMANDS"):
+        m = re.match(r"\s*(\S+)\s*\(\s*(\S+)\s+(\S+)\s*\)\s+(\S+)\s+(\S+)", ln)
+        vol[idx[m.group(2)]] += float(m.group(5)) * float(m.group(4)) * cfg.demand_scale  # value * routing unit
+    src_nodes = np.flatnonzero(vol > 0)
+
+    return Network(
+        name=name, node_ids=ids, lat=lat, lon=lon, server_cost=np.full(len(ids), float(cfg.server_cost)),
+        eu=np.array(eu), ev=np.array(ev), delay_ms=np.array(delay), cap_base=np.array(cap),
+        mod_cost=np.array(mcost), mod_cap=np.array(mcap), src_nodes=src_nodes, volume=vol[src_nodes])
+
+
+def load_network(path, cfg):
+    if str(path).lower().endswith((".txt", ".sndlib")):
+        return _load_native(path, cfg)
+    return _load_json(path, cfg)

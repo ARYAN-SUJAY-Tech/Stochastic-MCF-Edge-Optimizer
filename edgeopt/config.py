@@ -6,11 +6,12 @@ import os
 
 @dataclass
 class Config:
-    data_path: str = "data/janos-us.json"
+    data_path: str = "data/janos-us.txt"
     K: int = 5                       # number of edge servers
     budget: float = 150_000.0        # CapEx budget B
+    budget_factor: float = None      # if set: B = factor x minimum feasible CapEx (overrides budget)
     server_cost: float = 1000.0      # fallback if a node has no server cost
-    module_capacity: float = 64.0    # Gbps per capacity module (C_mod)
+    module_capacity: float = 64.0    # fallback only: used when the data gives no module capacity
     module_cost: float = 1000.0      # fallback if a link has no module cost (PLACEHOLDER: use real value)
     base_capacity: float = 0.0       # fallback pre-installed link capacity
     delay_us_per_km: float = 5.0     # propagation delay in fibre

@@ -27,3 +27,14 @@ def load_result(name, cfg):
 def gap_pct(value, reference):
     """(value - reference) / reference * 100.  Use for heuristic gap and Price of Realism."""
     return float("nan") if not reference else (value - reference) / reference * 100.0
+
+
+def same_instance(res, dataset, cfg):
+    """True only if a saved result was produced for the same dataset and key settings.
+    Prevents comparing e.g. a Germany run against a stale Janos result file."""
+    c = res.get("config") or {}
+    if res.get("dataset") != dataset or not c:
+        return False
+    close = lambda a, b: abs(float(a) - float(b)) <= 1e-9 * max(1.0, abs(float(a)), abs(float(b)))
+    return (int(c.get("K", -1)) == int(cfg.K) and close(c.get("budget", -1), cfg.budget)
+            and close(c.get("demand_scale", -1), cfg.demand_scale))

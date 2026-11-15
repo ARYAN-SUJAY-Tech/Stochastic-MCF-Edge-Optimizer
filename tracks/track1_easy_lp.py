@@ -52,7 +52,7 @@ def solve_relaxation(net, cfg, mode="latency"):
          (np.concatenate([sN, sN]), np.concatenate([off_a + sN, off_y + np.tile(np.arange(N), S)]))),
         shape=(S * N, nv)).tocsr()
     A_cap = coo_matrix(
-        (np.concatenate([net.volume[s_idx], -np.full(M, cfg.module_capacity)]),
+        (np.concatenate([net.volume[s_idx], -net.mod_cap]),
          (np.concatenate([e_idx, np.arange(M)]), np.concatenate([x_col, off_z + np.arange(M)]))),
         shape=(M, nv)).tocsr()
     A_bud = coo_matrix(
@@ -98,14 +98,27 @@ def solve_relaxation(net, cfg, mode="latency"):
     )
 
 
+def apply_budget_factor(net, cfg):
+    """If cfg.budget_factor is set, define B = factor * (cheapest CapEx that carries the traffic)."""
+    if cfg.budget_factor:
+        mn = solve_relaxation(net, cfg, mode="capex")["objective"]
+        cfg.budget = float(cfg.budget_factor) * mn
+        print(f"Budget set to {cfg.budget_factor} x minimum CapEx {mn:,.0f} = {cfg.budget:,.0f}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="config.json")
     ap.add_argument("--data"); ap.add_argument("--K", type=int); ap.add_argument("--budget", type=float)
+    ap.add_argument("--demand_scale", type=float, help="multiply demand volumes (unit conversion)"); ap.add_argument("--budget_factor", type=float, help="B = factor x minimum feasible CapEx (overrides budget)")
     a = ap.parse_args()
-    cfg = Config.load(a.config, data_path=a.data, K=a.K, budget=a.budget)
+    cfg = Config.load(a.config, data_path=a.data, K=a.K, budget=a.budget, budget_factor=a.budget_factor, demand_scale=a.demand_scale)
     net = load_network(cfg.data_path, cfg)
     print(f"Loaded {net.name}: {net.n} nodes, {net.m} directed links, {len(net.src_nodes)} origins")
+    try:
+        apply_budget_factor(net, cfg)
+    except RuntimeError as e:
+        raise SystemExit(f"ERROR: {e}")
 
     try:
         r = solve_relaxation(net, cfg)

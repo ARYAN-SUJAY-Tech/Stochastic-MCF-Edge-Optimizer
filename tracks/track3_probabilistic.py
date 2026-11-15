@@ -17,8 +17,8 @@ from edgeopt.config import Config
 from edgeopt.network import load_network
 from edgeopt.paths import PathCache
 from edgeopt.routing import solve_fixed_placement
-from edgeopt.metrics import save_result, load_result, gap_pct
-from tracks.track1_easy_lp import solve_relaxation
+from edgeopt.metrics import save_result, load_result, gap_pct, same_instance
+from tracks.track1_easy_lp import solve_relaxation, apply_budget_factor
 
 
 def sample_systematic(y, K, rng):
@@ -67,13 +67,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="config.json")
     ap.add_argument("--data"); ap.add_argument("--K", type=int); ap.add_argument("--budget", type=float)
-    ap.add_argument("--trials", type=int); ap.add_argument("--seed", type=int)
+    ap.add_argument("--demand_scale", type=float, help="multiply demand volumes (unit conversion)"); ap.add_argument("--budget_factor", type=float); ap.add_argument("--trials", type=int); ap.add_argument("--seed", type=int)
     ap.add_argument("--method", choices=["systematic", "weighted"]); ap.add_argument("--k_paths", type=int)
     a = ap.parse_args()
     cfg = Config.load(a.config, data_path=a.data, K=a.K, budget=a.budget,
-                      n_trials=a.trials, seed=a.seed, sampling=a.method, k_paths=a.k_paths)
+                      n_trials=a.trials, budget_factor=a.budget_factor, demand_scale=a.demand_scale, seed=a.seed, sampling=a.method, k_paths=a.k_paths)
     net = load_network(cfg.data_path, cfg)
     try:
+        apply_budget_factor(net, cfg)
         out = run(net, cfg)
     except RuntimeError as e:
         raise SystemExit(f"ERROR: {e}")
@@ -93,16 +94,18 @@ def main():
         track="probabilistic_lp_rounding", dataset=net.name, lower_bound=lb,
         objective=best[1]["objective"] if best else None,
         servers=[net.node_ids[i] for i in best[0]] if best else None,
+        server_names=[net.node_ids[i] for i in best[0]] if best else None,
         modules_total=float(best[1]["modules"].sum()) if best else None,
         capex=best[1]["capex"] if best else None, feasible=best is not None,
         gap_to_lb_pct=gap_pct(best[1]["objective"], lb) if best else None,
         n_trials=cfg.n_trials, unique_placements=out["unique"], n_feasible=out["n_feasible"],
-        total_time_s=relax["solve_time_s"] + out["phase2_time_s"],
+        solve_time_s=relax["solve_time_s"] + out["phase2_time_s"],
+        phase1_time_s=relax["solve_time_s"], phase2_time_s=out["phase2_time_s"],
         convergence=out["history"], config=cfg.to_dict())
-    # If Binish's MILP result exists, report the true heuristic optimality gap too
+    # if the exact MILP result exists for this instance, also report the true optimality gap
     try:
         milp = load_result("track2_hard_milp", cfg)
-        if best and milp.get("objective"):
+        if best and milp.get("objective") and same_instance(milp, net.name, cfg):
             result["gap_to_milp_pct"] = gap_pct(best[1]["objective"], milp["objective"])
             print(f"Gap to MILP = {result['gap_to_milp_pct']:.3f}%")
     except FileNotFoundError:

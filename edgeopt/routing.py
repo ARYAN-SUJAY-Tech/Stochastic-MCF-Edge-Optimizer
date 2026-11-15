@@ -43,7 +43,7 @@ def solve_fixed_placement(net, servers, cache, cfg):
     cap_cols = np.repeat(np.arange(P), lens)
     cap_data = np.repeat(vcol, lens)
     A_cap = coo_matrix(
-        (np.concatenate([cap_data, -np.full(M, cfg.module_capacity)]),
+        (np.concatenate([cap_data, -net.mod_cap]),
          (np.concatenate([cap_rows, np.arange(M)]), np.concatenate([cap_cols, P + np.arange(M)]))),
         shape=(M, nv)).tocsr()
     A_bud = coo_matrix((net.mod_cost, (np.zeros(M, dtype=int), P + np.arange(M))), shape=(1, nv)).tocsr()

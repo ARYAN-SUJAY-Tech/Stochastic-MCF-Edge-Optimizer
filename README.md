@@ -37,12 +37,12 @@ All tracks solve the same underlying problem, with progressively harder mathemat
 | `tracks/track1_easy_lp.py` | Easy LP | Aryan | Relax `y` and `z` to continuous and solve a multi-commodity-flow LP. Gives a **lower bound** and a fractional server vector `y_hat`. |
 | `tracks/track2_hard_milp.py` | Hard Track 1 | Binish | Exact MILP (true binary `y`, integer `z`) with Yen's k-shortest paths. Gives the **global optimum** and the **Price of Realism**. |
 | `tracks/track3_probabilistic.py` | Hard Track 2 | Aryan | Use `y_hat` from Track 1 as a probability distribution, sample server sets, solve a fast sub-LP for each, and keep the best. A **near-optimal heuristic**, much faster than the MILP. |
-| `tracks/track4_custom_convex.py` | Custom Ext. I | Aatraya | Replace constant delay with **M/M/1 queuing delay** (convex). Solved by SOCP or piecewise linearisation. |
-| `tracks/track5_custom_nonconvex.py` | Custom Ext. II | Aatraya | Capacity cost with **economies of scale** (`alpha * z^gamma`, concave, so non-convex). Solved with SOS2 or IPOPT multi-start. |
+| `tracks/track4_5_custom_extensions.py` | Custom Ext. I | Aatraya | Replace constant delay with **M/M/1 queuing delay** (convex). Solved by SOCP or piecewise linearisation. |
+| (same file) | Custom Ext. II | Aatraya | Capacity cost with **economies of scale** (`alpha * z^gamma`, concave, so non-convex). Solved with SOS2 or IPOPT multi-start. |
 
 `compare_results.ipynb` loads every track's result file, prints comparison tables and plots.
 
-> Status: Tracks 1 and 3 and the shared `edgeopt/` package are implemented. Tracks 2, 4, 5 and the notebook are owned by teammates (see section 9).
+> Status: Tracks 1, 2, 3 and the shared `edgeopt/` package are implemented and cross-checked (LP = MILP = heuristic on Janos-US). Tracks 4 and 5 are a standalone script with its own parser and command-line flags (see section 9). The notebook is still to do.
 
 ### How the bounds fit together
 
@@ -72,12 +72,12 @@ edge-server-optimization/
 │   ├── paths.py             # Yen's k-shortest paths with caching
 │   ├── routing.py           # fixed-placement routing sub-LP
 │   └── metrics.py           # save/load results, gap %
+├── tests/                   # python -m pytest -q
 ├── tracks/
 │   ├── track1_easy_lp.py
 │   ├── track2_hard_milp.py
 │   ├── track3_probabilistic.py
-│   ├── track4_custom_convex.py
-│   └── track5_custom_nonconvex.py
+│   └── track4_5_custom_extensions.py   # Aatraya: Custom I (convex) and II (non-convex), standalone script
 └── compare_results.ipynb
 ```
 
@@ -132,16 +132,17 @@ Command-line flags override `config.json`.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `data_path` | `data/janos-us.json` | dataset |
+| `data_path` | `data/janos-us.txt` | dataset (`.txt` = SNDlib native, preferred; `.json` also works) |
 | `K` | 5 | number of edge servers |
-| `budget` | 150000 | CapEx budget B |
-| `server_cost` | 1000 | cost per server, used if a node has no cost in the data |
-| `module_capacity` | 64.0 | Gbps per capacity module |
-| `module_cost` | 1000 | cost per module, used if a link has no cost in the data. **Placeholder: set the real value.** |
+| `budget` | 150000 | CapEx budget B (ignored when `budget_factor` is set) |
+| `budget_factor` | null | if set, **B = factor x the minimum feasible CapEx** (computed by the code). Needs at least ~1.01 because modules are whole numbers |
+| `server_cost` | 1000 | cost per server (not in SNDlib data, so this is a model parameter the team must agree on) |
+| `module_capacity` | 64.0 | fallback only: used when the data gives no module capacity (the native file does) |
+| `module_cost` | 1000 | fallback only: used when the data gives no module cost (the native file does, per link) |
 | `base_capacity` | 0.0 | pre-installed capacity per link (0 in the native Janos file) |
 | `delay_us_per_km` | 5.0 | fibre propagation delay |
 | `delay_from` | `haversine` | `haversine` computes link length from node coordinates (as in the report); `length` uses the link's own `dist`/`length` field |
-| `demand_scale` | 1.0 | multiplies every demand volume. Use it to fix units (e.g. `0.001` if the file is in Mbps but capacity is in Gbps) |
+| `demand_scale` | 0.001 | multiplies every demand volume. Use it to fix units (e.g. `0.001` if the file is in Mbps but capacity is in Gbps) |
 | `links_directed` | `auto` | `auto` detects whether both directions are listed; or `yes` / `no` |
 | `integer_modules` | `true` | Phase II solves capacity modules as whole numbers (small MILP with servers fixed). `false` = fast LP, then round modules up |
 | `milp_time_limit` | 20 | seconds allowed per Phase II sub-problem when `integer_modules` is true |
@@ -156,7 +157,11 @@ Command-line flags override `config.json`.
 
 ## 7. Using a different dataset
 
-The code is not tied to Janos-US. Both `janos-us.json` and `germany50.json` already load without changes. They use the networkx node-link format:
+The code is not tied to Janos-US.
+
+**Preferred: SNDlib native files (`.txt`)**, downloaded from sndlib.put.poznan.pl. They carry the real per-link module capacity and cost, pre-installed capacity, node coordinates and demands, so nothing has to be guessed. Janos-US lists 84 directed links (both directions), 26 nodes and 650 demands (total 80,000, routing unit 1, module capacity 64, module cost 117 to 879 per link). Link delay is computed with Haversine distance from the node coordinates, as in the report. Only the first module of a link is used.
+
+**Also supported: JSON.** `janos-us.json` and `germany50.json` load without changes. They use the networkx node-link format:
 
 ```json
 {"directed": false,
@@ -246,7 +251,7 @@ Every track must write `results/<track_name>.json` via `edgeopt.metrics.save_res
 | `objective` | yes | final objective value Z |
 | `solve_time_s` or `total_time_s` | yes | wall-clock time |
 | `capex` | yes | total CapEx as a single number |
-| `servers` | if applicable | list of chosen city ids |
+| `server_names` | if applicable | list of chosen city names (Tracks 2 and 3; Track 1 has the fractional `y_hat` instead) |
 | `modules_total` | optional | total capacity modules |
 | `lower_bound` | optional | Track 1 and Track 3 |
 | `config` | optional | the config used, for reproducibility |
@@ -266,7 +271,7 @@ results/track5_custom_nonconvex.json
 - Load data and parameters with `Config.load()` and `load_network()`. Do not parse the JSON yourself.
 - Reuse `PathCache` for Yen's paths.
 - **Binish:** `edgeopt.routing.solve_fixed_placement(net, servers, cache, cfg)` solves the routing for a fixed server set. You can use it to cross-check your MILP's placement.
-- **Aatraya:** your tracks use the same loader and config. Add new parameters (`gamma`, `alpha`, safety threshold) to `edgeopt/config.py` and `config.json`, not as hard-coded constants.
+- **Aatraya:** `track4_5_custom_extensions.py` has its own parser and CLI (`--demand-scale`, `--B`, `--K`). Keep the values identical to `config.json`, and consider writing `results/track4_custom_convex.json` and `results/track5_custom_nonconvex.json` in the contract format so the notebook can load them. Your earlier idea of using this loader is optional. Add new parameters (`gamma`, `alpha`, safety threshold) to `edgeopt/config.py` and `config.json`, not as hard-coded constants.
 - If you need a change in `edgeopt/`, tell the team first. Every track imports it.
 
 ---
@@ -281,14 +286,14 @@ results/track5_custom_nonconvex.json
 | `No 'nodes' section found` | Your JSON key names differ. Add them to `field_map` or extend the aliases in `edgeopt/network.py`. |
 | `Link references unknown node` | Node ids in links or demands do not match the node list (check spelling and case). |
 | Janos-US shows 42 links, not 84 | Set `links_directed` to `no` so each link is mirrored (normally automatic from the file's `directed` flag). |
-| Janos-US is infeasible at budget 150000 | The traffic in the file (80,000 total) needs roughly 890 modules, so the budget or `module_cost` must be consistent with that, or `demand_scale` must fix the units. See section 12. |
+| `infeasible` / budget too small | The error message prints the minimum CapEx. Raise the budget, or use `budget_factor` (e.g. 1.10), which sets B from that minimum automatically. |
 | Results differ between runs | Fix `--seed`. Track 1 is deterministic; only Track 3 sampling is random. |
 
 ---
 
 ## 11. Notes for the report
 
-- Regenerate every number in the PDFs (objective values, timings, CapEx, `y_hat` table) from an actual run. Do not reuse the example figures.
+- Use the SNDlib native file for final numbers. Regenerate every number in the PDFs (objective values, timings, CapEx, `y_hat` table) from an actual run. Do not reuse the example figures.
 - State the Easy-track conservation fix (section 8) and how Track 3 handles modules (whole-number sub-MILP by default, or LP then round up).
 - If the budget is large enough not to bind, the LP picks whole servers and Track 3 trivially matches it (one unique placement). Compare the tracks at budgets where the budget binds.
 - Report the heuristic gap against the MILP when `track2_hard_milp.json` exists, and against the LP bound otherwise.
@@ -296,9 +301,33 @@ results/track5_custom_nonconvex.json
 
 ---
 
-## 12. Parameters you must agree on as a team
+## 12. Parameters to agree on as a team, and what we found
 
-The dataset files contain topology, distances and demands only. Capacity and cost parameters come from `config.json`, so every track must use the same values.
+Shipped defaults: `data/janos-us.txt`, K = 5, B = 150,000, server cost 1,000, `demand_scale` = 0.001 (demands treated as Mbps, capacity as Gbps), k_paths = 3. These match Aatraya's runs and the budget in the PDFs, so Tracks 1 to 5 solve the same instance. **The 0.001 unit conversion is an assumption**: the SNDlib file only says routing unit 1 and module capacity 64, with no unit names. Confirm it with the problem statement.
 
-- **Demand units:** janos-us demands total 80,000 and germany50 totals 2,365. With 64-unit modules, janos-us needs about 890 modules on the LP optimum (K = 5). With `module_cost` = 1000 that is about 0.9M CapEx, far above B = 150,000. Decide whether the demand unit and module size are consistent (use `demand_scale` if not), what a module really costs, and what B should be.
-- **Same values everywhere:** `K`, `budget`, `module_capacity`, `module_cost`, `server_cost` and `k_paths` must be identical across tracks, otherwise the comparison table is meaningless.
+Module capacity (64) and per-link module cost (117 to 879) come from the native file. Everything else (K, server cost, k_paths, `demand_scale`, budget) must be identical across tracks. Use `--demand_scale` and `--budget` / `--budget_factor` on the CLI to experiment; edit `config.json` to change the team default.
+
+Findings on Janos-US (native file), K = 5. They hold for both unit conventions (`demand_scale` 1 and 0.001), only the scale of Z and CapEx changes:
+
+- LP bound, exact MILP (Track 2) and probabilistic rounding (Track 3) all give the same placement: SanFrancisco, Dallas, Chicago, NewYork, Atlanta. With `demand_scale` 0.001: Z = 139.9656 ms*Gbps, CapEx 13,635 (21 modules), Price of Realism 0%, heuristic gap 0%. With `demand_scale` 1: Z = 139,965.5653, CapEx 349,519 (898 modules).
+- The LP picks whole servers, so Track 3 draws one unique placement in 200 trials. This holds for K = 1, 2, 3, 5 and 8: the cheapest network and the lowest-latency network coincide, so the budget never forces a trade-off and the relaxation is tight.
+- So on this data and model the heuristic gap is 0% because the LP is already integral, not by luck. State this in the report. To make Track 3 do real work, the model needs something that makes the relaxation fractional, for example different server costs per city, limits on the modules per link, or other datasets.
+
+---
+
+## 13. Testing and comparing
+
+```bash
+python -m pytest -q                      # 6 sanity tests for loader, sampling, bounds chain, reproducibility
+python -m tracks.track1_easy_lp
+python -m tracks.track2_hard_milp
+python -m tracks.track3_probabilistic
+jupyter notebook compare_results.ipynb   # table, PASS/FAIL consistency checks, plots
+```
+
+What should agree across tracks (same K, budget, demand_scale):
+
+- Z*_LP <= Z*_MILP <= Z_heuristic (Track 1, Track 2, Track 3). On Janos-US all three are equal.
+- Tracks 2 and 3 choose the same servers, and Track 3 CapEx is at least the MILP's optimum CapEx for the same placement.
+- Custom Extensions I and II optimise a different objective (queuing delay, concave capacity cost), so only their latency, server choice and budget compliance are comparable. A relative latency difference of about 1e-6 is expected from the Earth radius used in the Haversine formula.
+- Track 3 is reproducible with a fixed `--seed`.
