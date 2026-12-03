@@ -463,9 +463,10 @@ Below 13,635 the LP stays at 139.97 and is no longer attainable. The exact MILP 
 - Demand units are assumed: `demand_scale` = 0.001 treats the file as Mbps against Gbps capacity. Absolute Z and CapEx scale with it, and the budget range where the budget binds depends on it; only 0.001 was run.
 - Server cost (1,000), fibre delay (5 µs per km), alpha = 10, gamma = 0.8 and the 0.95 utilisation cap are our choices, not data.
 - Delay is propagation only in Tracks 1 to 3, and a demand's destination is ignored: traffic goes to its nearest server.
-- Routing is limited to 3 paths per origin-server pair in the MILP. The LP routes over all paths, so a few more candidate paths could only lower the MILP's delay.
+- Routing is currently done with 3 paths per origin-server pair in the MILP. The LP routes over all paths, so a few more candidate paths could only lower the MILP's delay.
 - Tight-budget MILPs needed up to 206 s; with the default 20 s limit several were unproven. Below B = 12,400 no solution was found in 200 s, which is not a proof of infeasibility.
 - One main instance. Germany50 appears only through the Track 4 and 5 result files, with assumed module sizes.
+- Link becoming a bottleneck is not currently dealt with in the MILP.
 
 ---
 
